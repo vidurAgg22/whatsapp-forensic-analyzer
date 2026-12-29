@@ -63,7 +63,7 @@ Four ready-to-use sample chats — no upload needed:
 - 🎓 College Study Group (Android, Hindi+English)
 - 💼 Business Team (iPhone, professional)
 - 🚨 Suspicious Group (forensics demo with criminal keywords)
-- 💻 Real Coders Dataset (11,000+ messages, 237 members, used in the published paper)
+- 💻 Real Coders Dataset (10,400+ messages, 130 members, based on the dataset used in the published paper)
 
 ### 🔧 Infrastructure
 
@@ -259,7 +259,7 @@ The **Coders Group** sample included in this project is a modified version of th
 
 - Source: [GitHub — tusharnankani/whatsapp-chat-data-analysis](https://github.com/tusharnankani/whatsapp-chat-data-analysis)
 - Modified: Member names anonymized, date range trimmed for the paper
-- Contains: 11,010 messages from 237 members (Jan–Aug 2020)
+- Contains: 10,400+ messages from 130 members in the trimmed sample (Jan–Aug 2020); phone numbers replaced with aliases
 
 ---
 

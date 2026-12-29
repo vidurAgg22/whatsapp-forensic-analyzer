@@ -1,14 +1,15 @@
 from analyzer.models import ChatSession, Message
 
 
-def save_chat_to_db(parsed_data: dict, session_name: str) -> ChatSession:
+def save_chat_to_db(parsed_data: dict, session_name: str, is_sample: bool = False) -> ChatSession:
     """
     Takes output from parse_chat() and saves everything to the database.
     Returns the ChatSession object so the view can redirect to it.
     """
     # Create the session first
     session = ChatSession.objects.create(
-        session_name=session_name,
+        session_name=session_name[:255],
+        is_sample=is_sample,
         total_messages=parsed_data['total_messages'],
         total_members=parsed_data['total_members'],
         device_type=parsed_data['device'],

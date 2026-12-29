@@ -5,7 +5,7 @@ from datetime import datetime
 # Real format: 02/06/25, 7:03 pm - Sender Name: message text
 ANDROID_MSG = re.compile(
     r'^(\d{1,2}/\d{1,2}/\d{2,4}),\s'           # date: 02/06/25,
-    r'(\d{1,2}:\d{2}\s?[aApP][mM])'             # time: 7:03 pm
+    r'(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[aApP][mM])?)'             # time: 7:03 pm
     r'\s-\s'                                      # separator: -
     r'([^:]+):\s'                                 # sender: Name:
     r'(.*)'                                       # message content
@@ -15,7 +15,7 @@ ANDROID_MSG = re.compile(
 # e.g: 02/06/25, 7:03 pm - Messages and calls are end-to-end encrypted.
 ANDROID_SYS = re.compile(
     r'^(\d{1,2}/\d{1,2}/\d{2,4}),\s'
-    r'(\d{1,2}:\d{2}\s?[aApP][mM])'
+    r'(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[aApP][mM])?)'
     r'\s-\s'
     r'(?![^:]+:\s)'                               # negative lookahead — no sender:
     r'(.+)$'
@@ -25,7 +25,7 @@ ANDROID_SYS = re.compile(
 # Real format: [15/01/24, 6:14:59 PM] Sender Name: message text
 IPHONE_MSG = re.compile(
     r'^\[(\d{1,2}/\d{1,2}/\d{2,4}),\s'          # date
-    r'(\d{1,2}:\d{2}:\d{2}\s?[aApP][mM])\]'     # time with seconds
+    r'(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[aApP][mM])?)\]'     # time with seconds
     r'\s([^:]+):\s'                               # sender
     r'(.*)'                                       # message
 )
@@ -34,7 +34,7 @@ IPHONE_MSG = re.compile(
 # a sender field. We detect them by content instead (see is_system_message)
 IPHONE_SYS = re.compile(
     r'^\[(\d{1,2}/\d{1,2}/\d{2,4}),\s'
-    r'(\d{1,2}:\d{2}:\d{2}\s?[aApP][mM])\]'
+    r'(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[aApP][mM])?)\]'
     r'\s(?![^:]+:\s)'                             # no sender: pattern
     r'(.+)$'
 )
@@ -51,31 +51,25 @@ MEDIA_KEYWORDS = [
     'sticker omitted',
 ]
 
-# These phrases identify system messages by content
-# Works for iPhone where system msgs still have a sender field
-SYSTEM_PHRASES = [
-    'messages and calls are end-to-end encrypted',
-    'created group',
-    'added you',
-    'you were added',
-    'left',
-    'removed',
-    ' added ',
-    'changed the subject',
-    'changed this group',
-    'pinned a message',
-    "you're now an admin",
-    'changed their phone number',
-    'deleted this message',
-    'you deleted this message',
-    'this message was deleted',
-    'missed voice call',
-    'missed video call',
-    'security code changed',
-    'turned on disappearing messages',
-    'turned off disappearing messages',
-    'created this group',
-]
+# System messages that still carry a sender. Whole phrases only, so that ordinary
+# messages such as "I left the office" are never mistaken for system messages.
+SYSTEM_PATTERN = re.compile(
+    r'^messages and calls are end-to-end encrypted'
+    r'|^(?:you deleted this message|this message was deleted)\.?$'
+    r'|^missed (?:voice|video) call'
+    r'|security code .*changed'
+    r'|turned (?:on|off) disappearing messages'
+    r'|created (?:this )?group\b'
+    r'|\badded you$|^you were added$'
+    r"|^you're now an admin$"
+    r'|changed their phone number|changed the subject|changed this group'
+    r'|pinned a message$'
+)
+
+# iPhone exports start system text with this invisible mark. Only then are
+# "X left", "X added Y" and "X removed Y" group events and not something a member typed.
+SYSTEM_MARK = '\u200e'
+MARKED_SYSTEM_PATTERN = re.compile(r'\b(?:left|added|removed)\b')
 
 # Invisible unicode characters WhatsApp injects
 INVISIBLE_CHARS = re.compile(
@@ -170,23 +164,24 @@ def is_media_message(content: str) -> bool:
     return any(kw in content.lower() for kw in MEDIA_KEYWORDS)
 
 
-def is_system_message(content: str) -> bool:
+def is_system_message(content: str, marked: bool = False) -> bool:
     """
-    Detect system messages by checking content against known phrases.
-    This is the KEY fix for iPhone — where system messages still have
-    a sender field so regex alone cannot distinguish them.
+    Detect system messages that have a sender field, by their content.
+    marked: the text began with WhatsApp's invisible system mark (iPhone).
     """
-    content_lower = content.lower()
-    return any(phrase in content_lower for phrase in SYSTEM_PHRASES)
+    content_lower = content.lower().strip()
+    if SYSTEM_PATTERN.search(content_lower):
+        return True
+    return marked and bool(MARKED_SYSTEM_PATTERN.search(content_lower))
 
 
-def build_message_dict(timestamp, sender, content, override_system=False):
+def build_message_dict(timestamp, sender, content, override_system=False, marked=False):
     """
     Build a standard message dictionary.
     Calls is_system_message on content so iPhone system msgs are caught.
     """
     content = clean_text(content)
-    is_sys = override_system or is_system_message(content)
+    is_sys = override_system or is_system_message(content, marked)
 
     return {
         'timestamp'  : timestamp,
@@ -249,7 +244,8 @@ def parse_chat(file_content: str) -> dict:
             # is_system_message() on the content.
             # This catches iPhone system messages that have a sender.
             # ─────────────────────────────────────────────────────
-            current = build_message_dict(timestamp, sender, content)
+            marked = f': {SYSTEM_MARK}' in raw_line and clean_text(raw_line.split(f': {SYSTEM_MARK}', 1)[1]) == content.strip()
+            current = build_message_dict(timestamp, sender, content, marked=marked)
 
         elif sys_match:
             # Android-style system message (no sender at all)

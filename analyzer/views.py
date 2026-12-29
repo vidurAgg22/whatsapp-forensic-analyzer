@@ -1,13 +1,17 @@
 import json
+import logging
 import os
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
-from django.http import JsonResponse
+from django.core.cache import cache
+from django.http import Http404, JsonResponse
+from django.utils.dateparse import parse_date
 from django.conf import settings
-from django.db.models import Q
 from analyzer.models import ChatSession, Message
 from analyzer.services import parse_chat, save_chat_to_db, get_analysis
 from analyzer.services.forensics import get_forensics
+
+logger = logging.getLogger(__name__)
 
 
 FEATURES = [
@@ -41,11 +45,28 @@ SAMPLE_CHATS = [
     {
     'id'         : 'coders',
     'name'       : '💻 Coders Group (Real Dataset)',
-    'description': 'Android format · 237 members · 11,000+ messages · Used in published research paper',
+    'description': 'Android format · 130 members · 10,400+ messages · Used in published research paper',
     'file'       : 'edited_chats.txt',
     'color'      : 'purple',
     },
 ]
+
+
+def to_js(data):
+    """JSON that is safe inside a <script> tag, even if a chat contains '</script>'."""
+    return json.dumps(data).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
+
+
+def own_chat_ids(request):
+    return request.session.get('chat_ids', [])
+
+
+def get_chat_or_404(request, session_id):
+    """Uploaded chats are private: only the browser that uploaded one can open it."""
+    session = get_object_or_404(ChatSession, id=session_id)
+    if not session.is_sample and session.id not in own_chat_ids(request):
+        raise Http404('Chat not found')
+    return session
 
 
 def home(request):
@@ -73,12 +94,13 @@ def home(request):
                 return redirect('home')
             session_name = chat_file.name.replace('.txt', '')
             session      = save_chat_to_db(parsed, session_name)
+            request.session['chat_ids'] = own_chat_ids(request) + [session.id]
             return redirect('dashboard', session_id=session.id)
         except Exception:
             messages.error(request, 'Something went wrong processing the file. Please try again.')
             return redirect('home')
 
-    recent_sessions = ChatSession.objects.order_by('-uploaded_at')[:5]
+    recent_sessions = ChatSession.objects.filter(id__in=own_chat_ids(request)).order_by('-uploaded_at')[:5]
     return render(request, 'analyzer/home.html', {
         'recent_sessions': recent_sessions,
         'features'       : FEATURES,
@@ -91,6 +113,10 @@ def load_sample(request, sample_id):
     if not sample:
         messages.error(request, 'Sample not found.')
         return redirect('home')
+    # Reuse the saved copy instead of storing the whole sample again on every click
+    saved = ChatSession.objects.filter(is_sample=True, session_name=sample['name']).first()
+    if saved:
+        return redirect('dashboard', session_id=saved.id)
     try:
         sample_path = os.path.join(
             settings.BASE_DIR, 'analyzer', 'sample_chats', sample['file']
@@ -98,7 +124,7 @@ def load_sample(request, sample_id):
         with open(sample_path, 'r', encoding='utf-8') as f:
             raw_content = f.read()
         parsed  = parse_chat(raw_content)
-        session = save_chat_to_db(parsed, sample['name'])
+        session = save_chat_to_db(parsed, sample['name'], is_sample=True)
         return redirect('dashboard', session_id=session.id)
     except FileNotFoundError:
         messages.error(request, 'Sample file not found on server.')
@@ -109,26 +135,27 @@ def load_sample(request, sample_id):
 
 
 def dashboard(request, session_id):
-    session  = get_object_or_404(ChatSession, id=session_id)
-    analysis = get_analysis(session)
+    session  = get_chat_or_404(request, session_id)
+    # A saved chat never changes, so large chats are only analysed once an hour
+    analysis = cache.get_or_set(f'analysis:{session.id}', lambda: get_analysis(session), 3600)
 
     chart_data = {}
     if analysis.get('has_enough_data'):
         chart_data = {
-            'top_members'          : json.dumps(list(analysis['top_members'])),
-            'avg_length_data'      : json.dumps(analysis['avg_length_data']),
-            'msgs_per_day'         : json.dumps(analysis['msgs_per_day']),
-            'msgs_by_hour'         : json.dumps(analysis['msgs_by_hour']),
-            'msgs_by_day'          : json.dumps(analysis['msgs_by_day']),
-            'msgs_by_month'        : json.dumps(analysis['msgs_by_month']),
-            'top_words'            : json.dumps(analysis['top_words']),
-            'top_media'            : json.dumps(list(analysis.get('top_media', []))),
-            'sentiment'            : json.dumps(analysis.get('sentiment', {})),
-            'member_sentiment_list': json.dumps(analysis['sentiment'].get('member_sentiment_list', [])),
-            'heatmap_months'       : json.dumps(analysis['heatmap_months']),
-            'heatmap_days'         : json.dumps(analysis['heatmap_days']),
-            'heatmap_z'            : json.dumps(analysis['heatmap_z']),
-            'top_emojis'           : json.dumps(analysis['top_emojis']),
+            'top_members'          : to_js(list(analysis['top_members'])),
+            'avg_length_data'      : to_js(analysis['avg_length_data']),
+            'msgs_per_day'         : to_js(analysis['msgs_per_day']),
+            'msgs_by_hour'         : to_js(analysis['msgs_by_hour']),
+            'msgs_by_day'          : to_js(analysis['msgs_by_day']),
+            'msgs_by_month'        : to_js(analysis['msgs_by_month']),
+            'top_words'            : to_js(analysis['top_words']),
+            'top_media'            : to_js(list(analysis.get('top_media', []))),
+            'sentiment'            : to_js(analysis.get('sentiment', {})),
+            'member_sentiment_list': to_js(analysis['sentiment'].get('member_sentiment_list', [])),
+            'heatmap_months'       : to_js(analysis['heatmap_months']),
+            'heatmap_days'         : to_js(analysis['heatmap_days']),
+            'heatmap_z'            : to_js(analysis['heatmap_z']),
+            'top_emojis'           : to_js(analysis['top_emojis']),
         }
 
     return render(request, 'analyzer/dashboard.html', {
@@ -139,7 +166,7 @@ def dashboard(request, session_id):
 
 
 def forensics(request, session_id):
-    session        = get_object_or_404(ChatSession, id=session_id)
+    session        = get_chat_or_404(request, session_id)
     forensics_data = get_forensics(session)
 
     # Get all unique senders for the dropdown
@@ -167,15 +194,19 @@ def forensics(request, session_id):
         'session'           : session,
         'data'              : forensics_data,
         'senders'           : senders,
-        'active_dates'      : json.dumps(active_dates_str),
+        'active_dates'      : to_js(active_dates_str),
+        'graph_data'        : to_js(forensics_data['graph_data']),
     })
 
 
 def search_messages(request, session_id):
     """AJAX endpoint — search messages in a session."""
-    session = get_object_or_404(ChatSession, id=session_id)
+    session = get_chat_or_404(request, session_id)
     query   = request.GET.get('q', '').strip()
-    date    = request.GET.get('date', '').strip()
+    try:
+        date = parse_date(request.GET.get('date', '').strip())
+    except ValueError:
+        date = None
     sender  = request.GET.get('sender', '').strip()
 
     msgs = Message.objects.filter(
@@ -221,31 +252,20 @@ def translate_message(request):
         translated = GoogleTranslator(source='auto', target=target_lang).translate(text)
         return JsonResponse({'translated': translated})
 
-    except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+    except Exception:
+        logger.exception('Translation failed')
+        return JsonResponse({'error': 'Translation is not available right now.'}, status=502)
 
 
 def delete_session(request, session_id):
-    session = get_object_or_404(ChatSession, id=session_id)
-    if request.method == 'POST':
+    session = get_chat_or_404(request, session_id)
+    if request.method == 'POST' and not session.is_sample:
         session.delete()
         messages.success(request, 'Session deleted.')
     return redirect('home')
 
 
 def all_sessions(request):
-    sessions = ChatSession.objects.order_by('-uploaded_at')
+    sessions = ChatSession.objects.filter(id__in=own_chat_ids(request)).order_by('-uploaded_at')
     return render(request, 'analyzer/sessions.html', {'sessions': sessions})
 
-
-def debug_analysis(request, session_id):
-    session  = get_object_or_404(ChatSession, id=session_id)
-    analysis = get_analysis(session)
-    debug = {
-        'total_messages': analysis.get('total_messages'),
-        'total_members' : analysis.get('total_members'),
-        'top_members'   : list(analysis.get('top_members', [])),
-        'top_emojis'    : analysis.get('top_emojis', []),
-        'sentiment'     : analysis.get('sentiment', {}),
-    }
-    return JsonResponse(debug, safe=False)

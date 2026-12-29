@@ -9,5 +9,4 @@ urlpatterns = [
     path('sessions/',                       views.all_sessions,      name='all_sessions'),
     path('search/<int:session_id>/',        views.search_messages,   name='search_messages'),
     path('translate/',                      views.translate_message,  name='translate_message'),
-    path('debug/<int:session_id>/',         views.debug_analysis,    name='debug'),
 ]

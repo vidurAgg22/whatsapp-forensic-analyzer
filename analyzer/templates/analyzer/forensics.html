@@ -361,7 +361,7 @@ function translateMessage(text, langSelectId, outputId) {
 }
 
 // ── KNOWLEDGE GRAPH ───────────────────────────────────────
-var graphData = {{ data.graph_data|safe }};
+var graphData = {{ graph_data|safe }};
 var container = document.getElementById('knowledge-graph');
 var width     = container.clientWidth || 700;
 var height    = 500;

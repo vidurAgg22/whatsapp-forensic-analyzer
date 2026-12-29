@@ -7,6 +7,8 @@ class ChatSession(models.Model):
     total_messages = models.IntegerField(default=0)
     total_members = models.IntegerField(default=0)
     device_type = models.CharField(max_length=20, default='unknown')
+    # Built-in sample chats are open to everyone; uploads only to the browser that made them
+    is_sample = models.BooleanField(default=False)
 
     def __str__(self):
         return f"{self.session_name} ({self.uploaded_at.date()})"
